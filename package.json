@@ -1,0 +1,17 @@
+{
+  "name": "health-sentinel",
+  "version": "0.1.0",
+  "description": "Local intelligent service monitor using built-in node:sqlite and ANSI CLI dashboard",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "top": "node dashboard.js",
+    "dashboard": "node dashboard.js",
+    "brief": "node brief.js",
+    "report": "node brief.js"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "private": true
+}

@@ -1,0 +1,67 @@
+# .gitignore
+
+# Dependency directories
+node_modules/
+npm-debug.log
+
+# Downloads dir
+downloads/
+
+# database
+data/
+
+
+#video specific
+video/assets/*/
+public/video/
+
+# settings dir
+settings/
+
+# Old code dir
+laioold/
+
+# temp dir (used for video)
+temp/
+# dotenv environment variables file
+.env
+.env~
+
+# Don't copy the database
+laioSessions.db
+sessions.db
+
+#some other generated data
+output_marks.txt
+
+# Mac specific
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Thumbnails
+._*
+Thumbs.db
+
+# Files that might appear in the root of a volume
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+
+# Directories potentially created on remote AFP share
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
+# Ignore IDE specific files
+*.sublime*
+*.iml
+*.idea
+.vscode/
