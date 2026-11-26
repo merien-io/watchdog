@@ -44,7 +44,7 @@ async function askViaAskAI({ systemPrompt, userPrompt, model = DEFAULT_MODEL, ti
       caller: 'watchdog',
       params: {
         temperature: 0.25,
-        max_tokens: 1800,
+        max_tokens: 5000,
       },
     }),
   });

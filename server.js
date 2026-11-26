@@ -3,14 +3,16 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const collector = require('./src/collector');
-const { getDashboardHistory, getSummaryForStatus } = require('./src/db');
-const { buildDossier, generateBriefing } = require('./src/briefing');
 
 const envPath = path.join(__dirname, '.env');
 if (fs.existsSync(envPath) && typeof process.loadEnvFile === 'function') {
   process.loadEnvFile(envPath);
 }
+
+const collector = require('./src/collector');
+const { getDashboardHistory, getSummaryForStatus } = require('./src/db');
+const { buildDossier, generateBriefing } = require('./src/briefing');
+const { sendBriefingToTalk } = require('./src/talkClient');
 
 const PORT = Number(process.env.MONITOR_PORT || process.env.PORT) || 5399;
 const HOST = process.env.MONITOR_HOST || '127.0.0.1';
@@ -97,6 +99,14 @@ const server = http.createServer(async (req, res) => {
       body.raw !== undefined
         ? Boolean(body.raw)
         : url.searchParams.get('raw') === 'true';
+    const sendTalk =
+      body.talk !== undefined
+        ? Boolean(body.talk)
+        : url.searchParams.get('talk') === 'true';
+    const silent =
+      body.silent !== undefined
+        ? Boolean(body.silent)
+        : url.searchParams.get('silent') === 'true';
     const focus = String(body.prompt ?? url.searchParams.get('prompt') ?? '');
 
     try {
@@ -116,6 +126,15 @@ const server = http.createServer(async (req, res) => {
         liveState,
         uptimeSec: Math.floor(process.uptime()),
       });
+
+      if (sendTalk) {
+        try {
+          result.talk = await sendBriefingToTalk(result, { silent });
+        } catch (talkErr) {
+          result.talk = { sent: false, error: talkErr.message };
+        }
+      }
+
       return sendJson(res, 200, result);
     } catch (err) {
       return sendJson(res, 500, { error: err.message });

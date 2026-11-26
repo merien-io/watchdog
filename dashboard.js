@@ -1,6 +1,8 @@
 'use strict';
 
 const http = require('http');
+const path = require('path');
+try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
 
 const PORT = Number(process.env.MONITOR_PORT || process.env.PORT) || 5399;
 const HOST = process.env.MONITOR_HOST || '127.0.0.1';
@@ -135,27 +137,32 @@ function render(data) {
   }
   console.log(line);
 
-  // Registered Services Health
+// Registered Services Health
+  const restarts24h = data.restarts24h || {};
   console.log(` ${C.bold}SERVICE HEALTH${C.reset}`);
   console.log(
-    `   ${C.dim}SERVICE         TIER      STATUS       PM2  ↺    RAM     PROBE/HB    SUMMARY${C.reset}`
+    `   ${C.dim}SERVICE         TIER      STATUS       PM2  ↺24h  RAM     PROBE/HB    SUMMARY${C.reset}`
   );
   if (svcs.length === 0) {
     console.log(`   ${C.dim}No *.health files found in ${data.healthDir}${C.reset}`);
   } else {
-    const sumW = Math.max(12, width - 70);
+    const sumW = Math.max(12, width - 71);
     svcs.forEach((s) => {
       const p = s.pm2 || {};
       const probeStr = s.probe
         ? (s.probe.ok ? `${s.probe.httpStatus} ${s.probe.latencyMs}ms` : `ERR ${s.probe.httpStatus || 'down'}`)
         : `HB ${s.heartbeatAgeSec ?? '?'}s`;
       const ramStr = p.memoryMb !== null && p.memoryMb !== undefined ? `${p.memoryMb}M` : '-';
+      const rstVal = restarts24h[s.slug] ?? p.restartDelta;
+      const rstText = rstVal === null || rstVal === undefined ? '-' : (rstVal > 0 ? `+${rstVal}` : '0');
+      const rstCol = rstVal > 0 ? `${C.yellow}${pad(rstText, 5)}${C.reset}` : pad(rstText, 5);
 
       console.log(
-        `   ${pad(s.name, 15)} ${pad(s.tier, 9)} ${formatServiceBadge(s.overallState)} ${pad(p.id ?? '-', 4)} ${pad(p.restarts ?? '-', 4)} ${pad(ramStr, 7)} ${C.cyan}${pad(probeStr, 11)}${C.reset} ${C.dim}${pad(s.summary, sumW)}${C.reset}`
+        `   ${pad(s.name, 15)} ${pad(s.tier, 9)} ${formatServiceBadge(s.overallState)} ${pad(p.id ?? '-', 4)} ${rstCol} ${pad(ramStr, 7)} ${C.cyan}${pad(probeStr, 11)}${C.reset} ${C.dim}${pad(s.summary, sumW)}${C.reset}`
       );
     });
   }
+
   console.log(line);
 
   // KPI Watch (Commercial & Technical)

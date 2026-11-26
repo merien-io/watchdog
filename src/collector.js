@@ -61,6 +61,13 @@ function getHostMetrics() {
   };
 }
 
+function normalizeIncidentTitle(rawIssue) {
+  if (!rawIssue) return 'Service issue';
+  if (rawIssue.startsWith('Heartbeat stale (')) return 'Heartbeat stale';
+  if (rawIssue.startsWith('Restarted +')) return 'Process restarted';
+  return rawIssue;
+}
+
 class HealthCollector {
   constructor() {
     this.latestState = {
@@ -214,8 +221,9 @@ class HealthCollector {
       if (overallState === 'ok') {
         stmts.resolveOpenIncidents.run(now, slug);
       } else {
-        const title = issues[0] || `${name} ${overallState}`;
+        const title = normalizeIncidentTitle(issues[0] || `${name} ${overallState}`);
         const detail = issues.join(' | ');
+        stmts.resolveOtherIncidents.run(now, slug, title);
         const existing = stmts.getOpenIncident.get(slug, title);
         const sev = overallState === 'error' ? 'critical' : 'warning';
         if (existing) {

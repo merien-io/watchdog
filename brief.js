@@ -1,7 +1,12 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
+
 const collector = require('./src/collector');
 const { buildDossier, generateBriefing } = require('./src/briefing');
+const { sendBriefingToTalk } = require('./src/talkClient');
 
 const PORT = Number(process.env.MONITOR_PORT || process.env.PORT) || 5399;
 const HOST = process.env.MONITOR_HOST || '127.0.0.1';
@@ -21,19 +26,21 @@ function printUsage() {
 Usage: node brief.js [options] [focus prompt]
 
 Options:
-  --hours <n>   Lookback window in hours (default: 24, max: 168)
-  --no-poll     Skip refreshing .health/PM2 before generating briefing
-  --raw         Print the gathered monitoring dossier JSON (no AI call)
-  --json        Print the full AI briefing response JSON (structured + meta)
-  --local       Bypass watchdog daemon and read SQLite/.health directly
-  -h, --help    Show this help
+  --hours <n>     Lookback window in hours (default: 24, max: 168)
+  --talk          Also push the briefing to Nextcloud Talk
+  --silent        Send Talk message without push notification sound
+  --no-poll       Skip refreshing .health/PM2 before generating briefing
+  --raw           Print the gathered monitoring dossier JSON (no AI call)
+  --json          Print the full AI briefing response JSON (structured + meta)
+  --local         Bypass watchdog daemon and read SQLite/.health directly
+  --purge <slug>  Permanently delete all historical DB records for a decommissioned service
+  -h, --help      Show this help
 
 Examples:
   npm run brief
-  npm run brief -- "focus on scraping and errors"
-  node brief.js --hours 12
-  node brief.js --json
-  node brief.js --raw
+  npm run brief -- --talk
+  npm run brief -- --purge main-laio-feeds
+  node brief.js --hours 12 --talk
 `);
 }
 
@@ -44,7 +51,10 @@ function parseArgs(argv) {
     raw: false,
     json: false,
     local: false,
+    talk: false,
+    silent: false,
     help: false,
+    purgeSlug: null,
     promptParts: [],
   };
 
@@ -60,6 +70,14 @@ function parseArgs(argv) {
       opts.json = true;
     } else if (arg === '--local') {
       opts.local = true;
+    } else if (arg === '--talk') {
+      opts.talk = true;
+    } else if (arg === '--silent') {
+      opts.silent = true;
+    } else if (arg === '--purge') {
+      opts.purgeSlug = argv[++i];
+    } else if (arg.startsWith('--purge=')) {
+      opts.purgeSlug = arg.slice('--purge='.length);
     } else if (arg === '--hours') {
       const val = Number(argv[++i]);
       if (Number.isFinite(val) && val > 0) opts.hours = Math.min(168, val);
@@ -87,6 +105,8 @@ async function fetchFromDaemon(opts) {
       hours: opts.hours,
       poll: opts.poll,
       raw: opts.raw,
+      talk: opts.talk,
+      silent: opts.silent,
       prompt: opts.prompt,
     }),
   });
@@ -105,11 +125,19 @@ async function runLocally(opts) {
       dossier: buildDossier({ hours: opts.hours, liveState }),
     };
   }
-  return generateBriefing({
+  const result = await generateBriefing({
     hours: opts.hours,
     focus: opts.prompt,
     liveState,
   });
+  if (opts.talk) {
+    try {
+      result.talk = await sendBriefingToTalk(result, { silent: opts.silent });
+    } catch (talkErr) {
+      result.talk = { sent: false, error: talkErr.message };
+    }
+  }
+  return result;
 }
 
 function statusBadge(status) {
@@ -123,6 +151,24 @@ async function main() {
   if (opts.help) {
     printUsage();
     return;
+  }
+
+  // Handle DB purge immediately without invoking the daemon or AI
+  if (opts.purgeSlug) {
+    const { purgeService } = require('./src/db');
+    try {
+      const res = purgeService(opts.purgeSlug);
+      console.log(`\n${C.green}${C.bold}✓ Successfully purged "${opts.purgeSlug}" from watchdog DB:${C.reset}`);
+      console.log(`  Snapshots removed:    ${res.snapshots}`);
+      console.log(`  KPI samples removed:  ${res.kpis}`);
+      console.log(`  Incidents removed:    ${res.incidents}`);
+      console.log(`  Fingerprints removed: ${res.fingerprints}`);
+      console.log(`  Service row deleted:  ${res.deleted ? 'yes' : 'not found'}\n`);
+      return;
+    } catch (err) {
+      console.error(`\n${C.red}✖ Failed to purge "${opts.purgeSlug}": ${err.message}${C.reset}\n`);
+      process.exit(1);
+    }
   }
 
   let result;
@@ -164,6 +210,16 @@ async function main() {
   console.log(`${C.dim}${'─'.repeat(78)}${C.reset}`);
   console.log('');
   console.log(result.report);
+
+  if (result.talk) {
+    console.log('');
+    if (result.talk.sent) {
+      console.log(`${C.green}✓ Sent to Nextcloud Talk room ${result.talk.roomToken}${C.reset}`);
+    } else {
+      console.error(`${C.red}✖ Nextcloud Talk send failed: ${result.talk.error}${C.reset}`);
+      process.exitCode = 1;
+    }
+  }
   console.log('');
 }
 

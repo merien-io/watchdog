@@ -20,15 +20,37 @@ function normalizeErrorEvent(raw) {
     .slice(0, 320);
 }
 
+function isContinuationLine(line) {
+  const t = line.trim();
+  return (
+    /^\s+at\s+/.test(line) ||
+    /^\s+/.test(line) ||
+    /^[}\]],?;?$/.test(t) ||
+    /^Caused by:/i.test(t) ||
+    /^\.\.\.\s+\d+\s+more/.test(t) ||
+    /^\[Symbol\([^\]]+\)\]:/.test(t)
+  );
+}
+
+function isNoisyObjectDumpLine(line) {
+  const t = line.trim();
+  return (
+    /^['"][^'"]+['"]:\s*/.test(t) ||
+    /^(headers|body|bodyUsed|ok|redirected|type|status|statusText|cookies|Symbol\()/.test(t) ||
+    /^[}\]],?$/.test(t)
+  );
+}
+
 function groupLogEvents(chunk) {
   const lines = chunk.split(/\r?\n/);
   const events = [];
 
   for (const line of lines) {
     if (!line.trim()) continue;
-    const isContinuation = /^\s+at\s+/.test(line) || /^\s+/.test(line) || /^Caused by:/i.test(line);
-    if (isContinuation && events.length > 0) {
-      if (events[events.length - 1].length < 1200) {
+
+    if (isContinuationLine(line)) {
+      if (events.length === 0) continue;
+      if (!isNoisyObjectDumpLine(line) && events[events.length - 1].length < 800) {
         events[events.length - 1] += '\n' + line;
       }
     } else {

@@ -154,6 +154,16 @@ const stmts = {
     UPDATE incidents SET status = 'resolved', resolved_at = ?
     WHERE slug = ? AND status = 'open'
   `),
+  resolveOtherIncidents: db.prepare(`
+    UPDATE incidents SET status = 'resolved', resolved_at = ?
+    WHERE slug = ? AND status = 'open' AND title != ?
+  `),
+  // purge service statements
+  deleteService: db.prepare(`DELETE FROM services WHERE slug = ?`),
+  deleteSnapshots: db.prepare(`DELETE FROM health_snapshots WHERE slug = ?`),
+  deleteKpis: db.prepare(`DELETE FROM kpi_samples WHERE slug = ?`),
+  deleteIncidents: db.prepare(`DELETE FROM incidents WHERE slug = ?`),
+  deleteFingerprints: db.prepare(`DELETE FROM log_fingerprints WHERE slug = ?`),
 };
 
 function runInTransaction(fn) {
@@ -183,6 +193,28 @@ function getKpi24hSummary() {
   const map = {};
   for (const r of rows) {
     map[`${r.slug}:${r.kpi_key}`] = r;
+  }
+  return map;
+}
+
+function getRestarts24hBySlug() {
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const rows = db.prepare(`
+    SELECT slug,
+           SUM(CASE WHEN prev_r IS NOT NULL AND restarts_total > prev_r THEN restarts_total - prev_r ELSE 0 END) AS restarts_24h
+    FROM (
+      SELECT slug,
+             restarts_total,
+             LAG(restarts_total) OVER (PARTITION BY slug ORDER BY id) AS prev_r
+      FROM health_snapshots
+      WHERE recorded_at >= ? AND restarts_total IS NOT NULL
+    )
+    GROUP BY slug
+  `).all(since);
+
+  const map = {};
+  for (const r of rows) {
+    map[r.slug] = r.restarts_24h || 0;
   }
   return map;
 }
@@ -248,6 +280,7 @@ function getSummaryForStatus() {
     openIncidents,
     recentErrors,
     kpi24h: getKpi24hSummary(),
+    restarts24h: getRestarts24hBySlug(),
     dbStats,
     dbPath: DB_PATH,
   };
@@ -264,16 +297,21 @@ function safeJsonParse(raw, fallback) {
 
 function getBriefingData(hours = 24) {
   const windowHours = Math.min(168, Math.max(1, Number(hours) || 24));
-  const since = new Date(Date.now() - windowHours * 3600 * 1000).toISOString();
+  const nowMs = Date.now();
+  const since = new Date(nowMs - windowHours * 3600 * 1000).toISOString();
+  const midpoint = new Date(nowMs - (windowHours / 2) * 3600 * 1000).toISOString();
+  const prevSince = new Date(nowMs - windowHours * 2 * 3600 * 1000).toISOString();
+  const ghostCutoff = new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString();
 
   const services = db.prepare(`
     SELECT slug, name, tier, mode, description, dependencies_json, prompt_instructions,
            endpoints_json, first_seen_at, last_seen_at
     FROM services
+    WHERE last_seen_at >= ?
     ORDER BY
       CASE tier WHEN 'critical' THEN 1 WHEN 'standard' THEN 2 ELSE 3 END,
       name ASC
-  `).all().map((row) => ({
+  `).all(ghostCutoff).map((row) => ({
     slug: row.slug,
     name: row.name,
     tier: row.tier,
@@ -285,6 +323,12 @@ function getBriefingData(hours = 24) {
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
   }));
+
+  const allTimeStats = db.prepare(`
+    SELECT slug, COUNT(*) AS total_snapshots, MIN(recorded_at) AS first_recorded_at
+    FROM health_snapshots
+    GROUP BY slug
+  `).all();
 
   const latestSnapshots = db.prepare(`
     SELECT s.*
@@ -299,18 +343,56 @@ function getBriefingData(hours = 24) {
   const snapshotRollups = db.prepare(`
     SELECT slug,
            COUNT(*) AS samples,
+           SUM(CASE WHEN overall_state IN ('ok', 'degraded') THEN 1 ELSE 0 END) AS up_count,
            SUM(CASE WHEN overall_state = 'ok' THEN 1 ELSE 0 END) AS ok_count,
            SUM(CASE WHEN overall_state = 'degraded' THEN 1 ELSE 0 END) AS degraded_count,
            SUM(CASE WHEN overall_state = 'error' THEN 1 ELSE 0 END) AS error_count,
-           MIN(restarts_total) AS min_restarts,
-           MAX(restarts_total) AS max_restarts,
            ROUND(AVG(latency_ms), 1) AS avg_latency_ms,
            MAX(latency_ms) AS max_latency_ms,
+           ROUND(AVG(CASE WHEN recorded_at < ? THEN latency_ms END), 1) AS early_avg_latency_ms,
+           ROUND(AVG(CASE WHEN recorded_at >= ? THEN latency_ms END), 1) AS late_avg_latency_ms,
            ROUND(AVG(memory_mb), 1) AS avg_memory_mb,
-           MAX(memory_mb) AS max_memory_mb
+           MAX(memory_mb) AS max_memory_mb,
+           ROUND(AVG(CASE WHEN recorded_at < ? THEN memory_mb END), 1) AS early_avg_memory_mb,
+           ROUND(AVG(CASE WHEN recorded_at >= ? THEN memory_mb END), 1) AS late_avg_memory_mb
     FROM health_snapshots
     WHERE recorded_at >= ?
     GROUP BY slug
+  `).all(midpoint, midpoint, midpoint, midpoint, since);
+
+  const prevSnapshotRollups = db.prepare(`
+    SELECT slug,
+           COUNT(*) AS samples,
+           SUM(CASE WHEN overall_state IN ('ok', 'degraded') THEN 1 ELSE 0 END) AS up_count,
+           SUM(CASE WHEN overall_state = 'ok' THEN 1 ELSE 0 END) AS ok_count,
+           ROUND(AVG(latency_ms), 1) AS avg_latency_ms,
+           ROUND(AVG(memory_mb), 1) AS avg_memory_mb
+    FROM health_snapshots
+    WHERE recorded_at >= ? AND recorded_at < ?
+    GROUP BY slug
+  `).all(prevSince, since);
+
+  const restartDeltas = db.prepare(`
+    SELECT slug,
+           SUM(CASE WHEN recorded_at >= ? AND prev_r IS NOT NULL AND restarts_total > prev_r THEN restarts_total - prev_r ELSE 0 END) AS restarts_observed,
+           SUM(CASE WHEN recorded_at < ? AND prev_r IS NOT NULL AND restarts_total > prev_r THEN restarts_total - prev_r ELSE 0 END) AS prev_restarts_observed
+    FROM (
+      SELECT slug,
+             recorded_at,
+             restarts_total,
+             LAG(restarts_total) OVER (PARTITION BY slug ORDER BY id) AS prev_r
+      FROM health_snapshots
+      WHERE recorded_at >= ? AND restarts_total IS NOT NULL
+    )
+    GROUP BY slug
+  `).all(since, since, prevSince);
+
+  const windowLastErrors = db.prepare(`
+    SELECT slug, last_error, COUNT(*) AS hits, MAX(recorded_at) AS last_seen_at
+    FROM health_snapshots
+    WHERE recorded_at >= ? AND last_error IS NOT NULL AND TRIM(last_error) != ''
+    GROUP BY slug, last_error
+    ORDER BY last_seen_at DESC
   `).all(since);
 
   const kpiRollups = db.prepare(`
@@ -322,6 +404,16 @@ function getBriefingData(hours = 24) {
     WHERE recorded_at >= ?
     GROUP BY slug, kpi_key
   `).all(since);
+
+  const prevKpiRollups = db.prepare(`
+    SELECT slug, kpi_key,
+           MIN(value) AS min_val, MAX(value) AS max_val,
+           ROUND(AVG(value), 1) AS avg_val,
+           COUNT(*) AS samples
+    FROM kpi_samples
+    WHERE recorded_at >= ? AND recorded_at < ?
+    GROUP BY slug, kpi_key
+  `).all(prevSince, since);
 
   const latestKpis = db.prepare(`
     SELECT k.slug, k.kpi_key, k.value AS latest_val, k.recorded_at AS latest_at
@@ -364,9 +456,14 @@ function getBriefingData(hours = 24) {
     windowHours,
     since,
     services,
+    allTimeStats,
     latestSnapshots,
     snapshotRollups,
+    prevSnapshotRollups,
+    restartDeltas,
+    windowLastErrors,
     kpiRollups,
+    prevKpiRollups,
     latestKpis,
     openIncidents,
     resolvedIncidents,
@@ -374,11 +471,34 @@ function getBriefingData(hours = 24) {
   };
 }
 
+function purgeService(slug) {
+  if (!slug || typeof slug !== 'string') {
+    throw new Error('Valid service slug required for purge');
+  }
+  return runInTransaction(() => {
+    const snapshots = stmts.deleteSnapshots.run(slug).changes;
+    const kpis = stmts.deleteKpis.run(slug).changes;
+    const incidents = stmts.deleteIncidents.run(slug).changes;
+    const fingerprints = stmts.deleteFingerprints.run(slug).changes;
+    const services = stmts.deleteService.run(slug).changes;
+
+    return {
+      slug,
+      deleted: services > 0,
+      snapshots,
+      kpis,
+      incidents,
+      fingerprints,
+    };
+  });
+}
+
 module.exports = {
   db,
   DB_PATH,
   stmts,
   runInTransaction,
+  purgeService,
   getDashboardHistory,
   getSummaryForStatus,
   getBriefingData,

@@ -1,3 +1,10 @@
+
+
+// health.js copy this file to your project to create the standardised health reports
+// version 1.1
+
+
+
 'use strict';
 
 const fs = require('fs');
@@ -100,6 +107,11 @@ function createHealthReporter(config = {}) {
   const healthDir = config.healthDir || DEFAULT_HEALTH_DIR;
   const filePath = path.join(healthDir, `${slug}.health`);
 
+  const envReportHealth = String(process.env.REPORT_HEALTH ?? 'true').trim().toLowerCase();
+  const enabled = config.enabled !== undefined
+    ? Boolean(config.enabled)
+    : !['false', '0', 'no', 'off'].includes(envReportHealth);
+
   const state = {
     schemaVersion: 1,
     service: {
@@ -130,10 +142,12 @@ function createHealthReporter(config = {}) {
   };
 
   // Write initial descriptor on startup so the monitor discovers the service immediately
-  try {
-    atomicWriteSync(filePath, state);
-  } catch (err) {
-    console.error(`[health.js] Failed initial write to ${filePath}:`, err.message);
+if (enabled) {
+    try {
+      atomicWriteSync(filePath, state);
+    } catch (err) {
+      console.error(`[health.js] Failed initial write to ${filePath}:`, err.message);
+    }
   }
 
   function buildPayload(update = {}) {
@@ -169,6 +183,9 @@ function createHealthReporter(config = {}) {
    */
   async function report(update = {}) {
     const payload = buildPayload(update);
+    if (!enabled) {
+      return { ok: true, disabled: true, filePath, payload };
+    }
     try {
       await atomicWriteAsync(filePath, payload);
       return { ok: true, filePath, payload };
@@ -213,7 +230,9 @@ function createHealthReporter(config = {}) {
       };
 
       // Also refresh disk file opportunistically (non-blocking)
-      atomicWriteAsync(filePath, payload).catch(() => {});
+      if (enabled) {
+        atomicWriteAsync(filePath, payload).catch(() => {});
+      }
 
       const httpCode = payload.heartbeat.status === 'error' ? 503 : 200;
       const json = JSON.stringify(responseBody, null, 2);
