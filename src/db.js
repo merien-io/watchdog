@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS incidents (
   last_seen_at TEXT NOT NULL,
   resolved_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_snapshots_time ON health_snapshots(recorded_at);
+CREATE INDEX IF NOT EXISTS idx_kpis_time ON kpi_samples(recorded_at);
 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status, opened_at);
 `);
 
@@ -257,7 +259,16 @@ function getDashboardHistory(slug, hours = 24) {
   return { snapshots, kpis, errors, incidents };
 }
 
+let cachedSummary = null;
+let lastSummaryAt = 0;
+const SUMMARY_TTL_MS = 5000;
+
 function getSummaryForStatus() {
+  const now = Date.now();
+  if (cachedSummary && (now - lastSummaryAt) < SUMMARY_TTL_MS) {
+    return cachedSummary;
+  }
+
   const openIncidents = db.prepare(`
     SELECT * FROM incidents WHERE status = 'open' ORDER BY opened_at DESC LIMIT 20
   `).all();
@@ -276,7 +287,7 @@ function getSummaryForStatus() {
       (SELECT COUNT(*) FROM log_fingerprints) AS fingerprintCount
   `).get();
 
-  return {
+  cachedSummary = {
     openIncidents,
     recentErrors,
     kpi24h: getKpi24hSummary(),
@@ -284,6 +295,9 @@ function getSummaryForStatus() {
     dbStats,
     dbPath: DB_PATH,
   };
+  lastSummaryAt = now;
+
+  return cachedSummary;
 }
 
 function safeJsonParse(raw, fallback) {

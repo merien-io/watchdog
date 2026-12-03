@@ -61,7 +61,7 @@ function fetchStats() {
       });
     });
     req.on('error', reject);
-    req.setTimeout(800, () => req.destroy(new Error('Timeout')));
+    req.setTimeout(4000, () => req.destroy(new Error('Timeout')));
   });
 }
 
